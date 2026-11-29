@@ -36,18 +36,18 @@ image_url = "https://files.catbox.moe/31en9f.jpg"
 
 # Danh sách 12 mẫu nội dung
 captions = [
-    "Bên mình sẵn nguồn acc TikTok live, clone và TikTok Shop sạch cho anh em chạy số lượng, giá tối ưu. Link bot ở bio để xem bảng giá và lên đơn tự động nhé.",
-    "Cần tìm nguồn acc TikTok live ổn định, clone cứng hay TikTok Shop gắn giỏ hàng? Anh em ghé link bot ở bio tham khảo chi tiết nha.",
-    "Chuyên cung cấp tài khoản TikTok bật live, clone tương tác tốt và TikTok Shop uy tín, bảo hành rõ ràng. Mình có để sẵn link bot ở bio cho mọi người check kho.",
-    "Kho bên mình luôn sẵn TikTok live, acc clone nuôi lâu và TikTok Shop đủ follow, giao nhanh 24/7. Anh em cần lấy hàng cứ bấm vào link bot ở bio nhé.",
-    "Anh em đang thiếu acc TikTok live, clone sạch hay TikTok Shop bán hàng có thể đặt trực tiếp qua link bot ở bio, hệ thống xử lý tự động rất tiện.",
-    "Nhận cấp sỉ và lẻ tài nguyên TikTok (live, clone, shop) chất lượng cho cá nhân và team. Chi tiết tồn kho với giá mình cập nhật hết trong link bot ở bio ạ.",
-    "Nay bên mình mới về thêm lô acc TikTok live, clone và TikTok Shop cực mượt, tỷ lệ trust cao. Mọi người vào link bot ở bio để test thử nhé.",
-    "Hỗ trợ đầy đủ tài nguyên TikTok từ acc live, clone đến TikTok Shop chuẩn để anh em triển khai ngay. Cần gấp cứ mở link bot ở bio đặt cho nhanh nha.",
-    "Đang muốn đẩy mạnh TikTok Shop hay cần thêm acc live, clone ổn định để scale team? Bên mình có đủ ở link bot ở bio, anh em vào xem nhé.",
-    "Cung cấp tài nguyên TikTok (live, clone, shop) giá mềm, có hỗ trợ hướng dẫn cho người mới. Mọi người xem thông tin và tạo đơn tại link bot ở bio giúp mình.",
-    "Team nào cần nguồn acc TikTok live, clone với TikTok Shop ổn định lâu dài thì lưu lại nhé, toàn bộ hàng sẵn và chính sách bảo hành đều có trong link bot ở bio.",
-    "Giao dịch nhanh gọn, minh bạch cho anh em làm TikTok live, clone, TikTok Shop. Cần lấy số lượng bao nhiêu mọi người cứ check trực tiếp qua link bot ở bio là có liền.",
+    "Bên e sẵn nguồn acc TikTok live, clone và TikTok Shop sạch cho ae chạy số lượng, giá tối ưu. Link bot ở bio để xem bảng giá và lên đơn tự động nhé.",
+    "Cần tìm nguồn acc TikTok live ổn định, clone cứng hay TikTok Shop gắn giỏ hàng? ae ghé link bot ở bio e tham khảo chi tiết nha.",
+    "Chuyên cung cấp tài khoản TikTok bật live, clone tương tác tốt và TikTok Shop uy tín, bảo hành rõ ràng. e có để sẵn link bot ở bio cho mọi người check kho.",
+    "Kho bên e luôn sẵn TikTok live, acc clone nuôi lâu và TikTok Shop đủ follow, giao nhanh 24/7. ae cần lấy hàng cứ bấm vào link bot ở bio nhé.",
+    "ae đang thiếu acc TikTok live, clone sạch hay TikTok Shop bán hàng có thể đặt trực tiếp qua link bot ở bio, hệ thống xử lý tự động rất tiện.",
+    "Nhận cấp sỉ và lẻ tài nguyên TikTok (live, clone, shop) chất lượng cho cá nhân và team. Chi tiết tồn kho với giá e cập nhật hết trong link bot ở bio ạ.",
+    "Nay bên e mới về thêm lô acc TikTok live, clone và TikTok Shop cực mượt, tỷ lệ trust cao. mn vào link bot ở bio để test thử nhé.",
+    "Hỗ trợ đầy đủ tài nguyên TikTok từ acc live, clone đến TikTok Shop chuẩn để ae triển khai ngay. Cần gấp cứ mở link bot ở bio e đặt cho nhanh nha.",
+    "Đang muốn đẩy mạnh TikTok Shop hay cần thêm acc live, clone ổn định để scale team? Bên e có đủ ở link bot ở bio, anh em vào xem nhé.",
+    "Cung cấp tài nguyên TikTok (live, clone, shop) giá mềm, có hỗ trợ hướng dẫn cho người mới. ae xem thông tin và tạo đơn tại link bot ở bio giúp e.",
+    "ae nào cần nguồn acc TikTok live, clone với TikTok Shop ổn định lâu dài thì lưu lại nhé, toàn bộ hàng sẵn và chính sách bảo hành đều có trong link bot ở bio.",
+    "sale TikTok live, clone, TikTok Shop. Cần lấy số lượng bao nhiêu ae cứ check trực tiếp qua link bot ở bio e.",
 ]
 
 # Dùng StringSession để chạy trên container/cloud không cần lưu file .session ra ổ đĩa
