@@ -92,7 +92,7 @@ async def start_handler(event):
     )
 
 
-@bot_client.on(events.CallbackQuery(from_users=ADMIN_ID))
+@bot_client.on(events.CallbackQuery(func=lambda e: e.sender_id == ADMIN_ID))
 async def callback_handler(event):
     global is_running
     data = event.data
