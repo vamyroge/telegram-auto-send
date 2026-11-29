@@ -1,12 +1,18 @@
 import asyncio
 import os
 import random
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from dotenv import load_dotenv
 from telethon import Button, TelegramClient, events
 from telethon.errors import FloodWaitError
 from telethon.sessions import StringSession
+
+# Múi giờ Việt Nam (UTC+7) để tính giờ nghỉ chính xác khi chạy trên server nước ngoài
+VN_TZ = timezone(timedelta(hours=7))
+SEND_INTERVAL_SECONDS = 5 * 60  # 5 phút giữa mỗi lần gửi
+QUIET_START_HOUR = 0  # 24h (00:00)
+QUIET_END_HOUR = 7    # 07:00 sáng
 
 # Nạp biến môi trường từ file .env nếu chạy ở máy cá nhân
 load_dotenv()
@@ -72,7 +78,7 @@ def get_control_buttons():
 
 
 async def notify_admin(text: str, with_buttons: bool = True):
-    now = datetime.now().strftime("%H:%M:%S %d/%m")
+    now = datetime.now(VN_TZ).strftime("%H:%M:%S %d/%m")
     msg = f"[{now}] {text}"
     print(msg, flush=True)
     try:
@@ -80,6 +86,30 @@ async def notify_admin(text: str, with_buttons: bool = True):
         await bot_client.send_message(ADMIN_ID, msg, parse_mode="html", buttons=buttons)
     except Exception as e:
         print(f"[Lỗi gửi thông báo Bot]: {e}", flush=True)
+
+
+def is_quiet_hours() -> bool:
+    """Nghỉ từ 24h (00:00) đến trước 07:00 sáng theo giờ Việt Nam."""
+    hour = datetime.now(VN_TZ).hour
+    return QUIET_START_HOUR <= hour < QUIET_END_HOUR
+
+
+async def wait_if_paused_or_quiet():
+    """Chờ nếu đang tạm dừng hoặc đang trong khung giờ nghỉ 00:00 - 07:00 VN."""
+    notified_quiet = False
+    while not is_running or is_quiet_hours():
+        if is_quiet_hours() and not notified_quiet:
+            await notify_admin("🌙 <b>Đã đến giờ nghỉ (00:00 - 07:00 VN)</b>\nBot tạm ngưng gửi tin đến 07:00 sáng.", with_buttons=True)
+            notified_quiet = True
+        await asyncio.sleep(2)
+
+
+async def sleep_responsive(seconds: int):
+    """Ngủ theo từng bước 2 giây để phản hồi nhanh khi bấm Tạm dừng hoặc vào giờ nghỉ."""
+    steps = max(1, seconds // 2)
+    for _ in range(steps):
+        await wait_if_paused_or_quiet()
+        await asyncio.sleep(2)
 
 
 @bot_client.on(events.NewMessage(pattern="/start", from_users=ADMIN_ID))
@@ -121,50 +151,43 @@ async def callback_handler(event):
 async def auto_send_loop():
     global round_count
     me = await user_client.get_me()
-    await notify_admin(f"🟢 <b>Hệ thống đã khởi động</b>\nTài khoản: {me.first_name} (@{me.username})")
+    await notify_admin(
+        f"🟢 <b>Hệ thống đã khởi động</b>\nTài khoản: {me.first_name} (@{me.username})\n"
+        f"⏱ Chu kỳ: luân phiên mỗi nhóm cách nhau 5 phút\n🌙 Giờ nghỉ: 00:00 - 07:00 (giờ VN)"
+    )
+
+    group_idx = 0
 
     while True:
-        if not is_running:
-            await asyncio.sleep(2)
-            continue
+        await wait_if_paused_or_quiet()
 
         round_count += 1
-        success_groups = []
-        failed_groups = []
+        group = groups[group_idx]
+        next_group = groups[(group_idx + 1) % len(groups)]
 
-        for group in groups:
-            while not is_running:
-                await asyncio.sleep(2)
+        try:
+            text = random.choice(captions)
+            await user_client.send_file(group, image_url, caption=text)
+            await notify_admin(
+                f"📤 <b>Lần #{round_count}</b>: Đã gửi thành công tới @{group}\n"
+                f"⏳ Chờ 5 phút để gửi @{next_group}...",
+                with_buttons=True,
+            )
+        except FloodWaitError as e:
+            await notify_admin(
+                f"⚠️ <b>FloodWait</b> tại @{group}: Phải chờ {e.seconds} giây.",
+                with_buttons=False,
+            )
+            await asyncio.sleep(e.seconds)
+        except Exception as e:
+            await notify_admin(
+                f"❌ <b>Lần #{round_count}</b> lỗi tại @{group}: {e}\n"
+                f"⏳ Chờ 5 phút để thử nhóm @{next_group}...",
+                with_buttons=True,
+            )
 
-            try:
-                text = random.choice(captions)
-                await user_client.send_file(group, image_url, caption=text)
-                success_groups.append(f"@{group}")
-            except FloodWaitError as e:
-                await notify_admin(
-                    f"⚠️ <b>FloodWait</b> tại @{group}: Phải chờ {e.seconds} giây.",
-                    with_buttons=False,
-                )
-                await asyncio.sleep(e.seconds)
-                failed_groups.append(f"@{group} (FloodWait)")
-            except Exception as e:
-                failed_groups.append(f"@{group} ({e})")
-
-            # Nghỉ nhẹ giữa 2 nhóm (15 - 30 giây)
-            await asyncio.sleep(random.randint(15, 30))
-
-        report = f"📊 <b>Báo cáo vòng #{round_count}</b>\n"
-        report += f"✅ Thành công: {', '.join(success_groups) if success_groups else 'Không có'}\n"
-        if failed_groups:
-            report += f"❌ Lỗi: {', '.join(failed_groups)}\n"
-        report += "⏳ Chờ 15 phút cho vòng tiếp theo..."
-        await notify_admin(report, with_buttons=True)
-
-        # Chia nhỏ thời gian chờ 15 phút (900s) để phản hồi nhanh nếu bấm dừng
-        for _ in range(450):
-            while not is_running:
-                await asyncio.sleep(2)
-            await asyncio.sleep(2)
+        group_idx = (group_idx + 1) % len(groups)
+        await sleep_responsive(SEND_INTERVAL_SECONDS)
 
 
 async def main():
