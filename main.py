@@ -199,10 +199,37 @@ async def auto_send_loop():
         await sleep_responsive(SEND_INTERVAL_SECONDS)
 
 
+async def start_health_server():
+    """Web server siêu nhẹ đáp ứng health-check & giữ Render Free không bị ngủ."""
+    port = int(os.getenv("PORT", "10000"))
+
+    async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        try:
+            await reader.read(1024)
+            writer.write(
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: text/plain; charset=utf-8\r\n"
+                b"Content-Length: 2\r\n"
+                b"Connection: close\r\n\r\n"
+                b"OK"
+            )
+            await writer.drain()
+        except Exception:
+            pass
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(handle_client, "0.0.0.0", port)
+    print(f"🌐 Health server đang lắng nghe tại cổng {port}", flush=True)
+    async with server:
+        await server.serve_forever()
+
+
 async def main():
     await user_client.start()
     await bot_client.start(bot_token=BOT_TOKEN)
     await asyncio.gather(
+        start_health_server(),
         auto_send_loop(),
         bot_client.run_until_disconnected(),
     )
