@@ -56,6 +56,15 @@ captions = [
     "sale TikTok live, clone, TikTok Shop. Cần lấy số lượng bao nhiêu ae cứ check trực tiếp qua link bot ở bio e.",
 ]
 
+# Bộ icon ngẫu nhiên gắn vào cuối mỗi tin nhắn
+end_icons = [
+    "🔥", "⚡", "✨", "🚀", "💎", "👍", "👌", "🤝", "🙌", "💪",
+    "🎯", "📌", "✅", "💯", "🛒", "📦", "💬", "📩", "📱", "🔔",
+    "🌟", "⭐", "🎉", "🎊", "😎", "😉", "🙂", "😄", "🥳", "🤩",
+    "❤️", "💙", "💚", "🧡", "💜", "🤍", "🫶", "🤙", "👇", "👉",
+    "🏷️", "💰", "💸", "🎁", "☀️", "🍀", "⚡", "💥", "🫶", "✌️",
+]
+
 # Dùng StringSession để chạy trên container/cloud không cần lưu file .session ra ổ đĩa
 user_client = TelegramClient(StringSession(TG_SESSION), API_ID, API_HASH)
 bot_client = TelegramClient(StringSession(), API_ID, API_HASH)
@@ -166,7 +175,7 @@ async def auto_send_loop():
         next_group = groups[(group_idx + 1) % len(groups)]
 
         try:
-            text = random.choice(captions)
+            text = f"{random.choice(captions)} {random.choice(end_icons)}"
             await user_client.send_file(group, image_url, caption=text)
             await notify_admin(
                 f"📤 <b>Lần #{round_count}</b>: Đã gửi thành công tới @{group}\n"
