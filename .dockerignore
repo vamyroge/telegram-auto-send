@@ -1,0 +1,9 @@
+.env
+.env.*
+.git
+.gitignore
+*.session
+*.session-*
+__pycache__/
+*.pyc
+gen_session.py
