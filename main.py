@@ -2,11 +2,22 @@ import asyncio
 import html
 import os
 import random
+import time
 from datetime import datetime, timedelta, timezone
 
 from dotenv import load_dotenv
 from telethon import Button, TelegramClient, events
-from telethon.errors import FloodWaitError
+from telethon.errors import (
+    AuthKeyDuplicatedError,
+    AuthKeyUnregisteredError,
+    ChannelPrivateError,
+    ChatWriteForbiddenError,
+    FloodWaitError,
+    MessageNotModifiedError,
+    PeerFloodError,
+    SlowModeWaitError,
+    UserBannedInChannelError,
+)
 from telethon.sessions import StringSession
 
 # Múi giờ Việt Nam (UTC+7) để tính khung giờ chính xác khi chạy trên server nước ngoài
@@ -23,6 +34,10 @@ ACTIVE_WINDOWS = [
     (23, 30, 1, 30),   # Cú đêm: 23:30 - 01:30 (qua nửa đêm)
 ]
 
+# Khung giờ tự động tạm ngưng trong sự kiện Flash Sale (giờ VN) để tránh mẫu giá cũ/NEW10 xung đột sale -20%.
+# Có thể cấu hình lại qua env SALE_BLACKOUT_WINDOWS="YYYY-MM-DD HH:MM:SS..YYYY-MM-DD HH:MM:SS,..." (rỗng = tắt).
+DEFAULT_BLACKOUT_WINDOWS = "2026-12-12 19:55:00..2026-12-12 23:59:59"
+
 # Nạp biến môi trường từ file .env nếu chạy ở máy cá nhân
 load_dotenv()
 
@@ -34,11 +49,29 @@ def get_required_env(name: str) -> str:
     return value
 
 
+def parse_blackout_windows(raw: str) -> list[tuple[datetime, datetime]]:
+    windows: list[tuple[datetime, datetime]] = []
+    for part in (raw or "").split(","):
+        item = part.strip()
+        if not item or ".." not in item:
+            continue
+        start_s, end_s = [p.strip() for p in item.split("..", 1)]
+        try:
+            st = datetime.strptime(start_s, "%Y-%m-%d %H:%M:%S").replace(tzinfo=VN_TZ)
+            en = datetime.strptime(end_s, "%Y-%m-%d %H:%M:%S").replace(tzinfo=VN_TZ)
+            if st <= en:
+                windows.append((st, en))
+        except ValueError:
+            print(f"[WARN] Bỏ qua SALE_BLACKOUT_WINDOWS không hợp lệ: {item}", flush=True)
+    return windows
+
+
 API_ID = int(get_required_env("TG_API_ID"))
 API_HASH = get_required_env("TG_API_HASH")
 TG_SESSION = get_required_env("TG_SESSION")
 BOT_TOKEN = get_required_env("BOT_TOKEN")
 ADMIN_ID = int(get_required_env("ADMIN_ID"))
+BLACKOUT_WINDOWS = parse_blackout_windows(os.getenv("SALE_BLACKOUT_WINDOWS", DEFAULT_BLACKOUT_WINDOWS))
 
 # Danh sách nhóm mục tiêu
 groups = [
@@ -81,13 +114,30 @@ end_icons = [
     "🏷️", "💰", "💸", "🎁", "☀️", "🍀", "⚡", "💥", "🫶", "✌️",
 ]
 
-# Dùng StringSession để chạy trên container/cloud không cần lưu file .session ra ổ đĩa
-user_client = TelegramClient(StringSession(TG_SESSION), API_ID, API_HASH)
-bot_client = TelegramClient(StringSession(), API_ID, API_HASH)
+# Dùng StringSession + auto_reconnect vô hạn để container/cloud tự khôi phục sau rớt mạng dài
+user_client = TelegramClient(
+    StringSession(TG_SESSION),
+    API_ID,
+    API_HASH,
+    connection_retries=None,
+    retry_delay=5,
+    auto_reconnect=True,
+)
+bot_client = TelegramClient(
+    StringSession(),
+    API_ID,
+    API_HASH,
+    connection_retries=None,
+    retry_delay=5,
+    auto_reconnect=True,
+)
 
 # Biến trạng thái chạy/dừng
 is_running = True
 round_count = 0
+active_groups: list[str] = list(groups)
+group_cooldown_until: dict[str, float] = {}
+global_flood_until: float = 0.0
 
 
 def get_control_buttons():
@@ -122,6 +172,15 @@ def format_active_windows() -> str:
     return ", ".join(format_window(w) for w in ACTIVE_WINDOWS)
 
 
+def get_active_blackout(now: datetime | None = None) -> tuple[datetime, datetime] | None:
+    """Trả về khung giờ blackout hiện hành (VD: Flash Sale 12/12) nếu đang nằm trong khoảng tạm ngưng."""
+    current = now or datetime.now(VN_TZ)
+    for st, en in BLACKOUT_WINDOWS:
+        if st <= current <= en:
+            return (st, en)
+    return None
+
+
 def is_active_hours(now: datetime | None = None) -> bool:
     """Kiểm tra thời điểm hiện tại (giờ VN) có nằm trong một trong các khung giờ hoạt động không."""
     current = now or datetime.now(VN_TZ)
@@ -153,27 +212,47 @@ def get_next_window_label(now: datetime | None = None) -> str:
 def get_status_text() -> str:
     if not is_running:
         return "🔴 Đang tạm dừng"
+    if not active_groups:
+        return "🛑 Không còn nhóm khả dụng"
+    blackout = get_active_blackout()
+    if blackout:
+        return f"🛑 Tạm ngưng trong khung Sale (đến {blackout[1].strftime('%H:%M %d/%m')})"
     if not is_active_hours():
         return f"🌙 Ngoài khung giờ (kế tiếp: {get_next_window_label()})"
-    return "🟢 Đang chạy"
+    return f"🟢 Đang chạy ({len(active_groups)} nhóm)"
 
 
 async def wait_if_paused_or_quiet() -> bool:
-    """Chờ nếu đang tạm dừng hoặc đang ngoài khung giờ hoạt động (giờ VN).
-    Trả về True nếu đã chờ qua khoảng ngoài khung giờ.
+    """Chờ nếu đang tạm dừng, đang trong khung blackout Sale, hoặc ngoài khung giờ hoạt động (giờ VN).
+    Trả về True nếu đã chờ qua khoảng ngoài khung giờ hoặc blackout.
     """
     notified_quiet = False
-    while not is_running or not is_active_hours():
-        if is_running and not is_active_hours() and not notified_quiet:
-            next_window = get_next_window_label()
-            await notify_admin(
-                f"🌙 <b>Đang ngoài khung giờ hoạt động</b>\n"
-                f"Bot tạm nghỉ đến khung tiếp theo: <b>{next_window}</b> (giờ VN).",
-                with_buttons=True,
-            )
-            notified_quiet = True
+    notified_blackout = False
+    waited_window = False
+    while not is_running or not is_active_hours() or get_active_blackout() is not None:
+        blackout = get_active_blackout()
+        if is_running and blackout is not None:
+            waited_window = True
+            if not notified_blackout:
+                await notify_admin(
+                    f"🛑 <b>Tự động tạm ngưng trong khung Flash Sale</b>\n"
+                    f"Tránh đăng bảng giá thường/NEW10 trùng khung sale -20%.\n"
+                    f"Tự mở lại sau: <b>{blackout[1].strftime('%H:%M:%S %d/%m/%Y')}</b> (giờ VN).",
+                    with_buttons=True,
+                )
+                notified_blackout = True
+        elif is_running and not is_active_hours():
+            waited_window = True
+            if not notified_quiet:
+                next_window = get_next_window_label()
+                await notify_admin(
+                    f"🌙 <b>Đang ngoài khung giờ hoạt động</b>\n"
+                    f"Bot tạm nghỉ đến khung tiếp theo: <b>{next_window}</b> (giờ VN).",
+                    with_buttons=True,
+                )
+                notified_quiet = True
         await asyncio.sleep(2)
-    return notified_quiet
+    return waited_window
 
 
 async def sleep_responsive(seconds: int):
@@ -181,11 +260,20 @@ async def sleep_responsive(seconds: int):
     remaining = max(1, seconds)
     while remaining > 0:
         if await wait_if_paused_or_quiet():
-            # Vừa kết thúc khoảng nghỉ giữa các khung giờ -> gửi ngay khi sang khung mới
+            # Vừa kết thúc khoảng nghỉ giữa các khung giờ / blackout -> gửi ngay khi sang khung mới
             return
         chunk = min(2, remaining)
         await asyncio.sleep(chunk)
         remaining -= chunk
+
+
+async def wait_for_global_flood():
+    """Chờ hết FloodWait toàn cục theo từng bước 2 giây."""
+    while True:
+        rem = global_flood_until - time.monotonic()
+        if rem <= 0:
+            return
+        await asyncio.sleep(min(2.0, rem))
 
 
 def format_duration(seconds: int) -> str:
@@ -193,6 +281,45 @@ def format_duration(seconds: int) -> str:
     if rem_seconds == 0:
         return f"{minutes} phút"
     return f"{minutes} phút {rem_seconds} giây"
+
+
+class SessionUnauthorizedError(RuntimeError):
+    """Phiên đăng nhập user_client không còn hợp lệ sau khi kết nối lại."""
+
+
+async def ensure_user_connected() -> None:
+    """Đảm bảo user_client đã kết nối và còn quyền đăng nhập trước khi gửi tin."""
+    if not user_client.is_connected():
+        print("[Reconnect] user_client bị ngắt kết nối — đang kết nối lại...", flush=True)
+        await user_client.connect()
+    if not await user_client.is_user_authorized():
+        raise SessionUnauthorizedError("TG_SESSION đã mất quyền đăng nhập sau khi kết nối lại.")
+
+
+async def send_post_with_fallback(group: str, text: str) -> bool:
+    """Gửi ảnh + caption; nếu ảnh catbox.moe lỗi thì tự fallback gửi text thuần.
+    Trả về True nếu gửi kèm ảnh, False nếu fallback text thuần.
+    """
+    try:
+        await user_client.send_file(group, image_url, caption=text)
+        return True
+    except (
+        FloodWaitError,
+        SlowModeWaitError,
+        PeerFloodError,
+        ChatWriteForbiddenError,
+        UserBannedInChannelError,
+        ChannelPrivateError,
+        AuthKeyDuplicatedError,
+        AuthKeyUnregisteredError,
+        ConnectionError,
+        OSError,
+    ):
+        raise
+    except Exception as media_err:
+        print(f"[WARN] send_file lỗi tại @{group} ({type(media_err).__name__}: {media_err}); fallback text thuần", flush=True)
+        await user_client.send_message(group, text, link_preview=False)
+        return False
 
 
 @bot_client.on(events.NewMessage(pattern=r"^/start$", from_users=ADMIN_ID))
@@ -215,28 +342,35 @@ async def callback_handler(event):
     if data == b"pause":
         is_running = False
         await event.answer("Đã tạm dừng hệ thống!", alert=False)
-        await event.edit(
-            "⏸ <b>Hệ thống đã TẠM DỪNG</b>\nBấm nút bên dưới để chạy lại.",
-            parse_mode="html",
-            buttons=get_control_buttons(),
-        )
+        try:
+            await event.edit(
+                "⏸ <b>Hệ thống đã TẠM DỪNG</b>\nBấm nút bên dưới để chạy lại.",
+                parse_mode="html",
+                buttons=get_control_buttons(),
+            )
+        except MessageNotModifiedError:
+            pass
     elif data == b"resume":
         is_running = True
         await event.answer("Đã tiếp tục chạy!", alert=False)
-        await event.edit(
-            "▶️ <b>Hệ thống đã TIẾP TỤC CHẠY</b>",
-            parse_mode="html",
-            buttons=get_control_buttons(),
-        )
+        try:
+            await event.edit(
+                "▶️ <b>Hệ thống đã TIẾP TỤC CHẠY</b>",
+                parse_mode="html",
+                buttons=get_control_buttons(),
+            )
+        except MessageNotModifiedError:
+            pass
     elif data == b"status":
         await event.answer(f"Trạng thái: {get_status_text()} (Vòng #{round_count})", alert=True)
 
 
 async def auto_send_loop():
-    global round_count
+    global is_running, round_count, global_flood_until
+    await ensure_user_connected()
     me = await user_client.get_me()
-    safe_name = html.escape(str(me.first_name or ""))
-    safe_user = html.escape(str(me.username or ""))
+    safe_name = html.escape(str(getattr(me, "first_name", "") or ""))
+    safe_user = html.escape(str(getattr(me, "username", "") or ""))
     await notify_admin(
         f"🟢 <b>Hệ thống đã khởi động</b>\nTài khoản: {safe_name} (@{safe_user})\n"
         f"⏱ Chu kỳ: luân phiên mỗi nhóm cách nhau ngẫu nhiên 30–45 phút\n"
@@ -248,72 +382,158 @@ async def auto_send_loop():
 
     while True:
         await wait_if_paused_or_quiet()
+        await wait_for_global_flood()
 
-        round_count += 1
-        group = groups[group_idx]
-        next_group = groups[(group_idx + 1) % len(groups)]
+        if not active_groups:
+            is_running = False
+            await notify_admin(
+                "🛑 <b>Tự động tạm dừng</b>: Không còn nhóm mục tiêu khả dụng (tất cả nhóm đã bị gỡ do lỗi quyền/ban).",
+                with_buttons=True,
+            )
+            continue
+
+        # Chọn nhóm chưa bị SlowMode cooldown
+        now_mono = time.monotonic()
+        chosen_idx = None
+        for offset in range(len(active_groups)):
+            idx = (group_idx + offset) % len(active_groups)
+            cand = active_groups[idx]
+            if group_cooldown_until.get(cand, 0.0) <= now_mono:
+                chosen_idx = idx
+                break
+
+        if chosen_idx is None:
+            soonest = min(group_cooldown_until.get(g, now_mono) for g in active_groups)
+            sleep_sec = max(2, int(soonest - now_mono) + 1)
+            await sleep_responsive(sleep_sec)
+            continue
+
+        group_idx = chosen_idx
+        group = active_groups[group_idx]
+        next_group = active_groups[(group_idx + 1) % len(active_groups)]
         wait_seconds = random.randint(MIN_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS)
         wait_label = format_duration(wait_seconds)
+        round_count += 1
 
         try:
+            await ensure_user_connected()
             choices = [i for i in range(len(captions)) if i != last_caption_idx] or [0]
             cap_idx = random.choice(choices)
             last_caption_idx = cap_idx
             text = f"{captions[cap_idx]} {random.choice(end_icons)}"
-            await user_client.send_file(group, image_url, caption=text)
+
+            try:
+                sent_with_image = await send_post_with_fallback(group, text)
+            except (ConnectionError, OSError):
+                print(f"[Reconnect] Rớt kết nối khi gửi @{group} — kết nối lại và thử 1 lần...", flush=True)
+                await user_client.connect()
+                sent_with_image = await send_post_with_fallback(group, text)
+
+            mode_note = "" if sent_with_image else "\n⚠️ <i>(Ảnh catbox lỗi — đã gửi fallback text thuần)</i>"
             await notify_admin(
-                f"📤 <b>Lần #{round_count}</b>: Đã gửi thành công tới @{html.escape(group)}\n"
+                f"📤 <b>Lần #{round_count}</b>: Đã gửi thành công tới @{html.escape(group)}{mode_note}\n"
                 f"⏳ Chờ {wait_label} để gửi @{html.escape(next_group)}...",
                 with_buttons=True,
             )
-        except FloodWaitError as e:
+        except SlowModeWaitError as e:
+            cooldown_sec = int(e.seconds) + 2
+            group_cooldown_until[group] = time.monotonic() + cooldown_sec
             await notify_admin(
-                f"⚠️ <b>FloodWait</b> tại @{html.escape(group)}: Phải chờ {e.seconds} giây.",
-                with_buttons=False,
+                f"⏳ <b>SlowMode</b> tại @{html.escape(group)}: Phải chờ {cooldown_sec} giây riêng nhóm này.\n"
+                f"Chuyển sang nhóm tiếp theo sau {wait_label}.",
+                with_buttons=True,
             )
-            await asyncio.sleep(e.seconds)
+        except FloodWaitError as e:
+            wait_fw = int(e.seconds) + 2
+            global_flood_until = time.monotonic() + wait_fw
+            await notify_admin(
+                f"⚠️ <b>FloodWait</b> tại @{html.escape(group)}: Phải chờ {wait_fw} giây.",
+                with_buttons=True,
+            )
+            await wait_for_global_flood()
+        except (PeerFloodError, AuthKeyDuplicatedError, AuthKeyUnregisteredError, SessionUnauthorizedError) as e:
+            is_running = False
+            safe_err = html.escape(f"{type(e).__name__}: {str(e)[:300]}")
+            await notify_admin(
+                f"🚨 <b>TỰ ĐỘNG TẠM DỪNG (NGUY CƠ KHÓA/MẤT PHIÊN)</b>\n"
+                f"Nhóm: @{html.escape(group)}\nLỗi: <code>{safe_err}</code>\n"
+                f"Kiểm tra lại tài khoản/TG_SESSION trước khi bấm Tiếp tục.",
+                with_buttons=True,
+            )
+            continue
+        except (ChatWriteForbiddenError, UserBannedInChannelError, ChannelPrivateError) as e:
+            safe_err = html.escape(f"{type(e).__name__}: {str(e)[:300]}")
+            if group in active_groups:
+                active_groups.remove(group)
+            group_cooldown_until.pop(group, None)
+            if active_groups:
+                group_idx = group_idx % len(active_groups)
+            await notify_admin(
+                f"🚫 <b>Đã gỡ nhóm @{html.escape(group)}</b> khỏi danh sách gửi do lỗi quyền/ban:\n"
+                f"<code>{safe_err}</code>\n"
+                f"Còn lại: <b>{len(active_groups)}</b> nhóm.",
+                with_buttons=True,
+            )
+            continue
         except Exception as e:
-            safe_err = html.escape(str(e)[:400])
+            safe_err = html.escape(f"{type(e).__name__}: {str(e)[:350]}")
             await notify_admin(
                 f"❌ <b>Lần #{round_count}</b> lỗi tại @{html.escape(group)}: {safe_err}\n"
                 f"⏳ Chờ {wait_label} để thử nhóm @{html.escape(next_group)}...",
                 with_buttons=True,
             )
 
-        group_idx = (group_idx + 1) % len(groups)
+        if active_groups:
+            group_idx = (group_idx + 1) % len(active_groups)
         await sleep_responsive(wait_seconds)
 
 
 async def start_health_server():
     """Web server siêu nhẹ đáp ứng health-check & giữ Render Free không bị ngủ."""
     port = int(os.getenv("PORT", "10000"))
-    sem = asyncio.Semaphore(32)
+    max_connections = 32
+    active_connections = 0
 
     async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-        async with sem:
+        nonlocal active_connections
+        if active_connections >= max_connections:
             try:
-                await asyncio.wait_for(reader.read(1024), timeout=3.0)
-                writer.write(
-                    b"HTTP/1.1 200 OK\r\n"
-                    b"Content-Type: text/plain; charset=utf-8\r\n"
-                    b"Content-Length: 2\r\n"
-                    b"Connection: close\r\n\r\n"
-                    b"OK"
-                )
-                await asyncio.wait_for(writer.drain(), timeout=3.0)
+                writer.close()
+                await asyncio.wait_for(writer.wait_closed(), timeout=1.0)
             except Exception:
                 pass
-            finally:
-                try:
-                    writer.close()
-                    await writer.wait_closed()
-                except Exception:
-                    pass
+            return
+        active_connections += 1
+        try:
+            await asyncio.wait_for(reader.read(1024), timeout=3.0)
+            writer.write(
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: text/plain; charset=utf-8\r\n"
+                b"Content-Length: 2\r\n"
+                b"Connection: close\r\n\r\n"
+                b"OK"
+            )
+            await asyncio.wait_for(writer.drain(), timeout=3.0)
+        except Exception:
+            pass
+        finally:
+            try:
+                writer.close()
+                await asyncio.wait_for(writer.wait_closed(), timeout=2.0)
+            except Exception:
+                pass
+            active_connections -= 1
 
-    server = await asyncio.start_server(handle_client, "0.0.0.0", port)
+    server = await asyncio.start_server(handle_client, "0.0.0.0", port, backlog=32, limit=4096)
     print(f"🌐 Health server đang lắng nghe tại cổng {port}", flush=True)
     async with server:
         await server.serve_forever()
+
+
+async def watch_bot_client():
+    """Theo dõi bot_client; nếu ngắt kết nối hẳn thì thoát sạch để Fly.io/container tự khởi động lại."""
+    await bot_client.run_until_disconnected()
+    raise RuntimeError("bot_client đã ngắt kết nối — thoát tiến trình để container tự khởi động lại.")
 
 
 async def main():
@@ -324,7 +544,7 @@ async def main():
     await asyncio.gather(
         start_health_server(),
         auto_send_loop(),
-        bot_client.run_until_disconnected(),
+        watch_bot_client(),
     )
 
 
